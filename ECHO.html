@@ -1,0 +1,1572 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ECHO - 3D 音響探索ゲーム</title>
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  body, html {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000;
+    font-family: 'Segoe UI', 'Hiragino Kaku Gothic ProN', Meiryo, sans-serif;
+    color: #d0f0ff;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  /* UI オーバーレイ */
+  #ui-layer {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: 20px; z-index: 10;
+  }
+
+  /* 危険時の画面周辺ビネット */
+  #danger-vignette {
+    position: fixed; inset: 0; pointer-events: none; z-index: 5;
+    background: radial-gradient(circle, transparent 45%, rgba(255, 20, 40, 0) 100%);
+    transition: opacity 0.15s; opacity: 0;
+  }
+
+  /* クロスヘア */
+  #crosshair {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 6px; height: 6px; border-radius: 50%;
+    background: rgba(120, 230, 255, 0.7);
+    box-shadow: 0 0 8px rgba(120, 230, 255, 0.9);
+    pointer-events: none; z-index: 10; display: none;
+  }
+
+  /* トップHUD */
+  .top-hud {
+    display: flex; justify-content: space-between; align-items: flex-start;
+  }
+  .stage-info {
+    background: rgba(5, 15, 25, 0.7);
+    border: 1px solid rgba(50, 180, 255, 0.3);
+    padding: 10px 16px; border-radius: 6px;
+    backdrop-filter: blur(4px);
+  }
+  .stage-title { font-size: 14px; letter-spacing: 2px; color: #5ce1ff; font-weight: bold; }
+  .stage-sub { font-size: 12px; color: #8ab; margin-top: 4px; }
+
+  /* 敵警戒インジケーター */
+  .threat-box {
+    background: rgba(5, 15, 25, 0.7);
+    border: 1px solid rgba(50, 180, 255, 0.3);
+    padding: 10px 16px; border-radius: 6px; text-align: right;
+    min-width: 190px;
+  }
+  .threat-label { font-size: 11px; color: #8ab; letter-spacing: 1px; }
+  .threat-status {
+    font-size: 15px; font-weight: bold; margin-top: 4px;
+    color: #4effa1; letter-spacing: 1px;
+  }
+  .threat-status.warn { color: #ffaa33; }
+  .threat-status.danger { color: #ff3355; animation: blink 0.5s infinite; }
+
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* ログメッセージ */
+  #log-message {
+    position: fixed; top: 22%; left: 50%; transform: translateX(-50%);
+    font-size: 15px; letter-spacing: 1px; color: #fff;
+    text-shadow: 0 0 10px #00ccff;
+    background: rgba(0, 15, 30, 0.75);
+    padding: 8px 18px; border-radius: 20px;
+    border: 1px solid rgba(0, 200, 255, 0.4);
+    opacity: 0; transition: opacity 0.4s; pointer-events: none; z-index: 12;
+  }
+
+  /* ボトムHUD（音波スロット） */
+  .bottom-hud {
+    display: flex; justify-content: center; align-items: flex-end; gap: 12px;
+  }
+  .wave-slot {
+    position: relative; width: 135px; padding: 10px 12px;
+    background: rgba(5, 12, 22, 0.8);
+    border: 1px solid rgba(100, 160, 200, 0.25);
+    border-radius: 8px; transition: all 0.2s; overflow: hidden;
+  }
+  .wave-slot.active {
+    border-color: var(--slot-color, #00d4ff);
+    box-shadow: 0 0 15px rgba(0, 200, 255, 0.25);
+    transform: translateY(-4px);
+    background: rgba(10, 25, 45, 0.9);
+  }
+  .wave-key {
+    display: inline-block; font-size: 11px; font-weight: bold;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(255,255,255,0.12); color: #fff; margin-right: 6px;
+  }
+  .wave-name { font-size: 13px; font-weight: bold; color: var(--slot-color, #fff); }
+  .wave-desc { font-size: 10px; color: #9ab; margin-top: 4px; line-height: 1.3; }
+  .cooldown-bar {
+    position: absolute; bottom: 0; left: 0; height: 3px; width: 0%;
+    background: var(--slot-color, #00d4ff);
+  }
+
+  /* メニュー画面（タイトル / ポーズ / リザルト） */
+  .overlay-screen {
+    position: fixed; inset: 0; z-index: 30;
+    background: radial-gradient(circle at center, rgba(6, 20, 38, 0.94) 0%, rgba(0, 2, 6, 0.98) 100%);
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 30px; text-align: center;
+  }
+  .hidden { display: none !important; }
+
+  h1.game-title {
+    font-size: 68px; letter-spacing: 18px; margin: 0 0 10px 18px;
+    color: #e0f7ff;
+    text-shadow: 0 0 20px rgba(0, 200, 255, 0.8), 0 0 45px rgba(0, 120, 255, 0.5);
+  }
+  .subtitle {
+    font-size: 15px; color: #7ac; letter-spacing: 3px; margin-bottom: 28px;
+  }
+  .manual-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(240px, 320px));
+    gap: 14px; margin-bottom: 28px; text-align: left;
+  }
+  .manual-card {
+    background: rgba(10, 25, 45, 0.65);
+    border: 1px solid rgba(60, 180, 255, 0.25);
+    border-radius: 8px; padding: 14px 16px; font-size: 13px; line-height: 1.6;
+  }
+  .manual-card h3 {
+    margin: 0 0 6px 0; font-size: 14px; color: #5ce1ff;
+    border-bottom: 1px solid rgba(92, 225, 255, 0.2); padding-bottom: 4px;
+  }
+  .kbd {
+    display: inline-block; padding: 1px 6px; border-radius: 4px;
+    background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.25);
+    font-family: monospace; font-size: 12px; color: #fff;
+  }
+
+  button.primary-btn {
+    padding: 14px 44px; font-size: 18px; font-weight: bold; letter-spacing: 3px;
+    color: #02101a; background: #4ce1ff; border: none; border-radius: 30px;
+    cursor: pointer; transition: all 0.2s;
+    box-shadow: 0 0 25px rgba(76, 225, 255, 0.5);
+  }
+  button.primary-btn:hover {
+    background: #8ff0ff; transform: scale(1.05);
+    box-shadow: 0 0 35px rgba(76, 225, 255, 0.85);
+  }
+  .stats-box {
+    background: rgba(10, 25, 45, 0.7); border: 1px solid rgba(76, 225, 255, 0.3);
+    padding: 18px 32px; border-radius: 10px; margin-bottom: 24px;
+    font-size: 15px; line-height: 2;
+  }
+</style>
+</head>
+<body>
+
+<div id="danger-vignette"></div>
+<div id="crosshair"></div>
+<div id="log-message"></div>
+
+<!-- ゲーム中HUD -->
+<div id="ui-layer" class="hidden">
+  <div class="top-hud">
+    <div class="stage-info">
+      <div class="stage-title" id="hud-stage">STAGE 1 - 反響の迷宮</div>
+      <div class="stage-sub" id="hud-objective">出口(緑の光)を探し出し脱出せよ</div>
+    </div>
+    <div class="threat-box">
+      <div class="threat-label">音響感知センサー / 敵の反応</div>
+      <div class="threat-status" id="hud-threat">静寂 (安全)</div>
+    </div>
+  </div>
+
+  <div class="bottom-hud">
+    <div class="wave-slot active" id="slot-0" style="--slot-color: #20d4ff;">
+      <div><span class="wave-key">1</span><span class="wave-name">通常音波</span></div>
+      <div class="wave-desc">標準的な探索範囲。<br>敵反応：中</div>
+      <div class="cooldown-bar" id="cd-0"></div>
+    </div>
+    <div class="wave-slot" id="slot-1" style="--slot-color: #ff6622;">
+      <div><span class="wave-key">2</span><span class="wave-name">強音波</span></div>
+      <div class="wave-desc">超遠距離まで可視化。<br>敵反応：極大</div>
+      <div class="cooldown-bar" id="cd-1"></div>
+    </div>
+    <div class="wave-slot" id="slot-2" style="--slot-color: #33ff88;">
+      <div><span class="wave-key">3</span><span class="wave-name">微弱音波</span></div>
+      <div class="wave-desc">極狭範囲のみ表示。<br>敵反応：極小</div>
+      <div class="cooldown-bar" id="cd-2"></div>
+    </div>
+    <div class="wave-slot" id="slot-3" style="--slot-color: #d946ff;">
+      <div><span class="wave-key">4</span><span class="wave-name">特殊音波</span></div>
+      <div class="wave-desc">隠し扉・仕掛けを起動。<br>敵反応：中〜大</div>
+      <div class="cooldown-bar" id="cd-3"></div>
+    </div>
+    <div class="wave-slot" id="slot-decoy" style="--slot-color: #ffe066;">
+      <div><span class="wave-key">F/右ｸﾘｯｸ</span><span class="wave-name">おとり石</span></div>
+      <div class="wave-desc">投げて離れた所で鳴らし<br>敵を別方向へ誘導</div>
+      <div class="cooldown-bar" id="cd-decoy"></div>
+    </div>
+  </div>
+</div>
+
+<!-- タイトル画面 -->
+<div id="title-screen" class="overlay-screen">
+  <h1 class="game-title">ECHO</h1>
+  <div class="subtitle">音を放ち、闇を視る。音に気づかれぬよう脱出せよ。</div>
+
+  <div class="manual-grid">
+    <div class="manual-card">
+      <h3>基本操作</h3>
+      <span class="kbd">W</span><span class="kbd">A</span><span class="kbd">S</span><span class="kbd">D</span>：移動（歩きは無音）<br>
+      <span class="kbd">Shift</span>：ダッシュ（足音で敵に気づかれやすい）<br>
+      <span class="kbd">マウス</span>：視点移動<br>
+      <span class="kbd">左クリック</span> / <span class="kbd">Space</span>：音波を発射
+    </div>
+    <div class="manual-card">
+      <h3>音波とギミック</h3>
+      <span class="kbd">1</span>〜<span class="kbd">4</span> / <span class="kbd">ホイール</span>：音波の種類を切替<br>
+      <span class="kbd">F</span> / <span class="kbd">右クリック</span>：おとり石を投げて敵を誘導<br>
+      ・<b>紫の壁</b>は <span class="kbd">4</span> 特殊音波で開く隠し扉<br>
+      ・<b>黒い壁</b>は音を吸収し光らない吸音壁
+    </div>
+  </div>
+
+  <button class="primary-btn" id="start-btn">迷宮へ入る</button>
+  <div style="margin-top: 14px; font-size: 12px; color: #689;">※ヘッドホン・イヤホン推奨（壁の方向と距離に応じて反響音が返ります）</div>
+</div>
+
+<!-- ポーズ画面 -->
+<div id="pause-screen" class="overlay-screen hidden">
+  <h2 style="font-size: 36px; letter-spacing: 6px; color: #5ce1ff;">PAUSED</h2>
+  <p style="color: #8ab; margin-bottom: 24px;">ESCキーでマウスロックが解除されました</p>
+  <button class="primary-btn" id="resume-btn">探索を再開</button>
+</div>
+
+<!-- ゲームオーバー画面 -->
+<div id="gameover-screen" class="overlay-screen hidden">
+  <h2 style="font-size: 46px; letter-spacing: 6px; color: #ff3355; text-shadow: 0 0 25px rgba(255,40,70,0.7);">CAPTURED</h2>
+  <p style="color: #faa; margin-bottom: 24px;">音に引き寄せられた何かに捕まった……</p>
+  <div class="stats-box" id="gameover-stats"></div>
+  <button class="primary-btn" id="retry-btn">やり直す</button>
+</div>
+
+<!-- クリア画面 -->
+<div id="clear-screen" class="overlay-screen hidden">
+  <h2 style="font-size: 46px; letter-spacing: 6px; color: #4effa1; text-shadow: 0 0 25px rgba(70,255,150,0.7);">ESCAPED!</h2>
+  <p style="color: #afa; margin-bottom: 20px;">暗闇の迷宮から脱出した！</p>
+  <div class="stats-box" id="clear-stats"></div>
+  <button class="primary-btn" id="next-stage-btn">次の迷宮へ</button>
+</div>
+
+<!-- Three.js r128 -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  // ==========================================
+  // 1. 定数 & 音波パラメータ
+  // ==========================================
+  const CELL_SIZE = 4.0;
+  const WALL_HEIGHT = 4.2;
+  const PLAYER_RADIUS = 0.55;
+  const MAX_PULSES = 8;
+
+  // セル種別
+  const CELL_EMPTY = 0;
+  const CELL_WALL = 1;
+  const CELL_ABSORB = 2;       // 音を吸収する壁
+  const CELL_SECRET_DOOR = 3;  // 特殊音波(4)で開く扉
+  const CELL_MOVING_WALL = 4;  // 音波が当たると一時的に下がる壁
+
+  const WAVE_TYPES = [
+    {
+      id: 0, name: '通常音波',
+      radius: 26.0, speed: 18.0, duration: 3.6,
+      alertRadius: 30.0, cooldown: 0.75,
+      color: new THREE.Color(0.12, 0.82, 1.0),
+      freq: 520
+    },
+    {
+      id: 1, name: '強音波',
+      radius: 56.0, speed: 27.0, duration: 5.5,
+      alertRadius: 72.0, cooldown: 1.8,
+      color: new THREE.Color(1.0, 0.4, 0.12),
+      freq: 220
+    },
+    {
+      id: 2, name: '微弱音波',
+      radius: 10.5, speed: 14.0, duration: 2.2,
+      alertRadius: 9.5, cooldown: 0.4,
+      color: new THREE.Color(0.2, 1.0, 0.55),
+      freq: 880
+    },
+    {
+      id: 3, name: '特殊音波',
+      radius: 22.0, speed: 16.0, duration: 4.2,
+      alertRadius: 36.0, cooldown: 1.1,
+      color: new THREE.Color(0.85, 0.25, 1.0),
+      freq: 660
+    }
+  ];
+
+  // ==========================================
+  // 2. Web Audio API (発射音・反響音・心音)
+  // ==========================================
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.masterGain = null;
+      this.nextHeartbeat = 0;
+    }
+
+    init() {
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0.65;
+      this.masterGain.connect(this.ctx.destination);
+    }
+
+    playPulse(waveType) {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+
+      if (waveType.id === 0) { // 通常
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(640, now);
+        osc.frequency.exponentialRampToValueAtTime(320, now + 0.35);
+        gain.gain.setValueAtTime(0.35, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+      } else if (waveType.id === 1) { // 強
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(240, now);
+        osc.frequency.exponentialRampToValueAtTime(65, now + 0.65);
+        gain.gain.setValueAtTime(0.6, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+      } else if (waveType.id === 2) { // 微弱
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(980, now);
+        osc.frequency.exponentialRampToValueAtTime(720, now + 0.14);
+        gain.gain.setValueAtTime(0.15, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      } else { // 特殊
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.linearRampToValueAtTime(780, now + 0.15);
+        osc.frequency.exponentialRampToValueAtTime(390, now + 0.45);
+        gain.gain.setValueAtTime(0.35, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      }
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.75);
+    }
+
+    // 壁からの反響音を空間方向と遅延付きで再生
+    playEcho(delaySec, pan, dist, maxDist, baseFreq, isAbsorbed) {
+      if (!this.ctx || isAbsorbed) return;
+      const atten = Math.max(0.02, 1.0 - dist / maxDist);
+      if (atten <= 0.03) return;
+
+      const startTime = this.ctx.currentTime + delaySec;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
+      const gain = this.ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseFreq * 0.85, startTime);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.5, startTime + 0.15);
+
+      filter.type = 'lowpass';
+      filter.frequency.value = Math.max(300, 2200 * atten);
+
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(0.14 * atten, startTime + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.18);
+
+      osc.connect(filter);
+      if (panner) {
+        panner.pan.value = Math.max(-1, Math.min(1, pan));
+        filter.connect(panner);
+        panner.connect(gain);
+      } else {
+        filter.connect(gain);
+      }
+      gain.connect(this.masterGain);
+
+      osc.start(startTime);
+      osc.stop(startTime + 0.22);
+    }
+
+    playDoorOpen() {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.6);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 900;
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.7);
+    }
+
+    playDecoyBounce() {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1100, now);
+      osc.frequency.exponentialRampToValueAtTime(400, now + 0.08);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    }
+
+    updateHeartbeat(minEnemyDist, timeNow) {
+      if (!this.ctx || minEnemyDist > 16) return;
+      const ratio = 1.0 - Math.min(1.0, minEnemyDist / 16.0);
+      const interval = 0.85 - ratio * 0.55;
+      if (timeNow >= this.nextHeartbeat) {
+        this.nextHeartbeat = timeNow + interval;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(62, now);
+        osc.frequency.exponentialRampToValueAtTime(32, now + 0.12);
+        gain.gain.setValueAtTime(0.15 + ratio * 0.45, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 0.15);
+      }
+    }
+
+    playGameOver() {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      [110, 116, 164].forEach(freq => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(40, now + 1.0);
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 1.15);
+      });
+    }
+
+    playClear() {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      [440, 554.37, 659.25, 880].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.1);
+        gain.gain.setValueAtTime(0.2, now + i * 0.1);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.8);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now + i * 0.1);
+        osc.stop(now + i * 0.1 + 0.85);
+      });
+    }
+  }
+
+  const sound = new SoundEngine();
+
+  // ==========================================
+  // 3. エコーロケーション用 カスタムシェーダー
+  // ==========================================
+  const pulseUniforms = {
+    uTime: { value: 0 },
+    uPulseOrigin: { value: Array.from({ length: MAX_PULSES }, () => new THREE.Vector3()) },
+    // x: startTime (-1 = inactive), y: speed, z: maxRadius, w: duration
+    uPulseParams: { value: Array.from({ length: MAX_PULSES }, () => new THREE.Vector4(-1, 1, 1, 1)) },
+    uPulseColor:  { value: Array.from({ length: MAX_PULSES }, () => new THREE.Color(0, 0, 0)) }
+  };
+
+  const echoVertexShader = `
+    varying vec3 vWorldPos;
+    varying vec3 vNormal;
+    void main() {
+      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+      vWorldPos = worldPosition.xyz;
+      vNormal = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * worldPosition;
+    }
+  `;
+
+  const echoFragmentShader = `
+    uniform float uTime;
+    uniform vec3 uPulseOrigin[${MAX_PULSES}];
+    uniform vec4 uPulseParams[${MAX_PULSES}];
+    uniform vec3 uPulseColor[${MAX_PULSES}];
+
+    uniform float uAbsorb;      // 1.0 = 吸音壁
+    uniform float uSpecialTint; // 1.0 = 隠し扉, 2.0 = 可動壁, 3.0 = ゴール, 4.0 = 敵
+    uniform vec3 uBaseColor;
+    uniform float uBaseGlow;
+
+    varying vec3 vWorldPos;
+    varying vec3 vNormal;
+
+    void main() {
+      // 3D空間のソナーグリッド線（壁や床の立体感を出す）
+      vec3 gridCoord = vWorldPos * 0.5;
+      vec3 grid = abs(fract(gridCoord - 0.5) - 0.5) / 0.04;
+      float line = 1.0 - min(min(grid.x, grid.y), grid.z);
+      float gridPattern = clamp(line, 0.0, 1.0);
+
+      // 細かいサブグリッド
+      vec3 subCoord = vWorldPos * 2.0;
+      vec3 subGrid = abs(fract(subCoord - 0.5) - 0.5) / 0.06;
+      float subLine = 1.0 - min(min(subGrid.x, subGrid.y), subGrid.z);
+      float subPattern = clamp(subLine, 0.0, 1.0) * 0.35;
+
+      float pattern = max(0.18, max(gridPattern * 0.9, subPattern));
+
+      vec3 accumLight = uBaseColor * uBaseGlow;
+
+      // 各アクティブな音波パルスを計算
+      for (int i = 0; i < ${MAX_PULSES}; i++) {
+        float startT = uPulseParams[i].x;
+        if (startT >= 0.0) {
+          float elapsed = uTime - startT;
+          float speed = uPulseParams[i].y;
+          float maxR = uPulseParams[i].z;
+          float dur = uPulseParams[i].w;
+
+          if (elapsed >= 0.0 && elapsed <= (maxR / speed + dur)) {
+            float d = distance(vWorldPos, uPulseOrigin[i]);
+            if (d <= maxR) {
+              float waveR = elapsed * speed;
+              float hitTime = d / speed;
+              float after = elapsed - hitTime;
+
+              if (after >= 0.0) {
+                // 波の先端リング
+                float ring = exp(-abs(waveR - d) * 2.2) * 1.9;
+                // 当たった後の残光
+                float decayRate = 3.2 / max(0.5, dur);
+                float afterGlow = exp(-after * decayRate) * 0.85;
+                // 距離減衰
+                float distFade = smoothstep(maxR, maxR * 0.45, d);
+
+                float intensity = (ring + afterGlow) * distFade;
+
+                // 吸音壁はほとんど光らない
+                if (uAbsorb > 0.5) {
+                  intensity *= 0.09;
+                }
+
+                // 特殊扉や敵の色強調
+                vec3 col = uPulseColor[i];
+                if (uSpecialTint > 3.5) {
+                  // 敵は常に赤黒く鋭く光る
+                  col = vec3(1.0, 0.1, 0.2);
+                  intensity *= 1.6;
+                } else if (uSpecialTint > 0.5 && uSpecialTint < 1.5) {
+                  // 隠し扉は紫のグリッドで強調
+                  col = mix(col, vec3(0.95, 0.25, 1.0), 0.75);
+                } else if (uSpecialTint > 1.5 && uSpecialTint < 2.5) {
+                  // 可動壁は黄色っぽいエッジ
+                  col = mix(col, vec3(1.0, 0.85, 0.2), 0.6);
+                }
+
+                accumLight += col * intensity * pattern;
+              }
+            }
+          }
+        }
+      }
+
+      // ゴールや敵のわずかな常時発光（近くで視認できる程度）
+      if (uSpecialTint > 2.5 && uSpecialTint < 3.5) {
+        float pulse = 0.5 + 0.5 * sin(uTime * 3.0);
+        accumLight += vec3(0.2, 1.0, 0.6) * (0.25 + 0.25 * pulse) * pattern;
+      } else if (uSpecialTint > 3.5) {
+        // 敵は暗闇でもごく僅かに不気味な輪郭が滲む
+        accumLight += vec3(0.35, 0.02, 0.05) * (gridPattern * 0.45);
+      }
+
+      gl_FragColor = vec4(accumLight, 1.0);
+    }
+  `;
+
+  function createEchoMaterial(options = {}) {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: pulseUniforms.uTime,
+        uPulseOrigin: pulseUniforms.uPulseOrigin,
+        uPulseParams: pulseUniforms.uPulseParams,
+        uPulseColor: pulseUniforms.uPulseColor,
+        uAbsorb: { value: options.absorb ? 1.0 : 0.0 },
+        uSpecialTint: { value: options.specialTint || 0.0 },
+        uBaseColor: { value: options.baseColor || new THREE.Color(0, 0, 0) },
+        uBaseGlow: { value: options.baseGlow || 0.0 }
+      },
+      vertexShader: echoVertexShader,
+      fragmentShader: echoFragmentShader
+    });
+  }
+
+  // ==========================================
+  // 4. ゲーム状態 & Three.js セットアップ
+  // ==========================================
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x000000);
+  scene.fog = new THREE.FogExp2(0x000000, 0.028);
+
+  const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // ゲームデータ
+  let stageNum = 1;
+  let mazeSize = 15;
+  let grid = [];
+  let wallMeshes = [];
+  let raycastTargets = [];
+  let specialDoors = [];   // { gx, gy, mesh, opened }
+  let movingWalls = [];    // { gx, gy, mesh, timer, isDown }
+  let enemies = [];        // { x, z, gx, gy, targetGx, targetGy, state, alertTimer, mesh, eyeMesh, speed }
+  let decoys = [];         // { pos, vel, mesh, timer, pulsesLeft }
+  let goalPos = { gx: 1, gy: 1, world: new THREE.Vector3() };
+  let levelGroup = new THREE.Group();
+  scene.add(levelGroup);
+
+  // プレイヤー状態
+  const player = {
+    x: 0, y: 1.65, z: 0,
+    yaw: 0, pitch: 0,
+    selectedWave: 0,
+    cooldowns: [0, 0, 0, 0],
+    decoyCooldown: 0,
+    pulsesFired: 0,
+    timesDetected: 0,
+    startTime: 0
+  };
+
+  let activePulseIndex = 0;
+  let gameState = 'TITLE'; // TITLE, PLAYING, PAUSED, GAMEOVER, CLEAR
+  let logTimeout = null;
+
+  // 入力状態
+  const keys = {};
+  let isPointerLocked = false;
+
+  // ==========================================
+  // 5. 迷路生成 & ステージ構築
+  // ==========================================
+  function generateMaze(size) {
+    const g = Array.from({ length: size }, () => Array(size).fill(CELL_WALL));
+
+    function carve(x, y) {
+      g[y][x] = CELL_EMPTY;
+      const dirs = [[0, -2], [2, 0], [0, 2], [-2, 0]].sort(() => Math.random() - 0.5);
+      for (const [dx, dy] of dirs) {
+        const nx = x + dx, ny = y + dy;
+        if (nx > 0 && nx < size - 1 && ny > 0 && ny < size - 1 && g[ny][nx] === CELL_WALL) {
+          g[y + dy / 2][x + dx / 2] = CELL_EMPTY;
+          carve(nx, ny);
+        }
+      }
+    }
+
+    carve(1, 1);
+
+    // ループ（迂回路）を約12%追加して敵を撒けるようにする
+    for (let y = 2; y < size - 2; y++) {
+      for (let x = 2; x < size - 2; x++) {
+        if (g[y][x] === CELL_WALL) {
+          const horiz = g[y][x - 1] === CELL_EMPTY && g[y][x + 1] === CELL_EMPTY && g[y - 1][x] === CELL_WALL && g[y + 1][x] === CELL_WALL;
+          const vert = g[y - 1][x] === CELL_EMPTY && g[y + 1][x] === CELL_EMPTY && g[y][x - 1] === CELL_WALL && g[y][x + 1] === CELL_WALL;
+          if ((horiz || vert) && Math.random() < 0.14) {
+            // 一部は特殊扉(3)や可動壁(4)にする
+            const r = Math.random();
+            if (r < 0.28) {
+              g[y][x] = CELL_SECRET_DOOR;
+            } else if (r < 0.45) {
+              g[y][x] = CELL_MOVING_WALL;
+            } else {
+              g[y][x] = CELL_EMPTY;
+            }
+          }
+        }
+      }
+    }
+
+    // 一部の通常壁を「吸音壁」に変化させる
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        if (g[y][x] === CELL_WALL && Math.random() < 0.12) {
+          g[y][x] = CELL_ABSORB;
+        }
+      }
+    }
+
+    return g;
+  }
+
+  // BFSで最遠地点（ゴール）や経路探索を行う
+  function bfsDistances(startX, startY) {
+    const dist = Array.from({ length: mazeSize }, () => Array(mazeSize).fill(-1));
+    const q = [[startX, startY]];
+    dist[startY][startX] = 0;
+    let farthest = { gx: startX, gy: startY, d: 0 };
+
+    while (q.length > 0) {
+      const [cx, cy] = q.shift();
+      const d = dist[cy][cx];
+      if (d > farthest.d) {
+        farthest = { gx: cx, gy: cy, d };
+      }
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx >= 0 && nx < mazeSize && ny >= 0 && ny < mazeSize && dist[ny][nx] === -1) {
+          // 通常通路とギミック扉は通行候補（ゴールは確実に到達できる通常通路側にも繋ぐためEMPTYのみ探索も可だが、ギミック経由でも可）
+          if (grid[ny][nx] === CELL_EMPTY) {
+            dist[ny][nx] = d + 1;
+            q.push([nx, ny]);
+          }
+        }
+      }
+    }
+    return { dist, farthest };
+  }
+
+  function buildStage(stage) {
+    // 既存リセット
+    scene.remove(levelGroup);
+    levelGroup = new THREE.Group();
+    scene.add(levelGroup);
+
+    wallMeshes = [];
+    raycastTargets = [];
+    specialDoors = [];
+    movingWalls = [];
+    enemies = [];
+    decoys = [];
+
+    // パルスリセット
+    for (let i = 0; i < MAX_PULSES; i++) {
+      pulseUniforms.uPulseParams.value[i].set(-1, 1, 1, 1);
+    }
+
+    mazeSize = Math.min(23, 13 + stage * 2); // 15, 17, 19...
+    grid = generateMaze(mazeSize);
+
+    const { dist, farthest } = bfsDistances(1, 1);
+    goalPos.gx = farthest.gx;
+    goalPos.gy = farthest.gy;
+    goalPos.world.set(goalPos.gx * CELL_SIZE, 1.5, goalPos.gy * CELL_SIZE);
+
+    // 共通ジオメトリとマテリアル
+    const wallGeo = new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE);
+    const matNormal = createEchoMaterial();
+    const matAbsorb = createEchoMaterial({ absorb: true });
+    const matSecret = createEchoMaterial({ specialTint: 1.0, baseColor: new THREE.Color(0.25, 0.02, 0.35), baseGlow: 0.12 });
+    const matMoving = createEchoMaterial({ specialTint: 2.0, baseColor: new THREE.Color(0.25, 0.18, 0.02), baseGlow: 0.08 });
+
+    // 床と天井
+    const totalSize = mazeSize * CELL_SIZE;
+    const planeGeo = new THREE.PlaneGeometry(totalSize, totalSize);
+    const floorMat = createEchoMaterial();
+    const floor = new THREE.Mesh(planeGeo, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set((totalSize - CELL_SIZE) / 2, 0, (totalSize - CELL_SIZE) / 2);
+    levelGroup.add(floor);
+
+    const ceil = new THREE.Mesh(planeGeo, floorMat);
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.set((totalSize - CELL_SIZE) / 2, WALL_HEIGHT, (totalSize - CELL_SIZE) / 2);
+    levelGroup.add(ceil);
+
+    // 壁の配置
+    for (let y = 0; y < mazeSize; y++) {
+      for (let x = 0; x < mazeSize; x++) {
+        const cell = grid[y][x];
+        if (cell === CELL_EMPTY) continue;
+
+        let mat = matNormal;
+        if (cell === CELL_ABSORB) mat = matAbsorb;
+        else if (cell === CELL_SECRET_DOOR) mat = matSecret;
+        else if (cell === CELL_MOVING_WALL) mat = matMoving;
+
+        const mesh = new THREE.Mesh(wallGeo, mat);
+        mesh.position.set(x * CELL_SIZE, WALL_HEIGHT / 2, y * CELL_SIZE);
+        mesh.userData = { gx: x, gy: y, cellType: cell };
+        levelGroup.add(mesh);
+        wallMeshes.push(mesh);
+        raycastTargets.push(mesh);
+
+        if (cell === CELL_SECRET_DOOR) {
+          specialDoors.push({ gx: x, gy: y, mesh, opened: false });
+        } else if (cell === CELL_MOVING_WALL) {
+          movingWalls.push({ gx: x, gy: y, mesh, timer: 0, isDown: false });
+        }
+      }
+    }
+
+    // ゴールポータル
+    const goalGeo = new THREE.OctahedronGeometry(0.95, 1);
+    const goalMat = createEchoMaterial({ specialTint: 3.0, baseColor: new THREE.Color(0.2, 1.0, 0.6), baseGlow: 0.45 });
+    const goalMesh = new THREE.Mesh(goalGeo, goalMat);
+    goalMesh.position.copy(goalPos.world);
+    goalMesh.userData.isGoal = true;
+    levelGroup.add(goalMesh);
+    goalPos.mesh = goalMesh;
+
+    // プレイヤー初期位置 (1, 1)
+    player.x = 1 * CELL_SIZE;
+    player.z = 1 * CELL_SIZE;
+    player.y = 1.65;
+    player.yaw = 0;
+    player.pitch = 0;
+    player.pulsesFired = 0;
+    player.timesDetected = 0;
+    player.startTime = performance.now();
+    player.cooldowns = [0, 0, 0, 0];
+    player.decoyCooldown = 0;
+
+    // スタート時の向きを通路の方向に向ける
+    if (grid[1][2] === CELL_EMPTY) player.yaw = -Math.PI / 2;
+    else if (grid[2][1] === CELL_EMPTY) player.yaw = Math.PI;
+
+    // 敵の配置（スタートから距離8マス以上離れた通路に配置）
+    const candidateCells = [];
+    for (let y = 1; y < mazeSize - 1; y++) {
+      for (let x = 1; x < mazeSize - 1; x++) {
+        if (grid[y][x] === CELL_EMPTY && dist[y][x] >= 8) {
+          candidateCells.push({ gx: x, gy: y });
+        }
+      }
+    }
+    candidateCells.sort(() => Math.random() - 0.5);
+
+    const enemyCount = Math.min(5, 1 + stage); // Stage 1: 2体, Stage 2: 3体...
+    const enemyGeo = new THREE.ConeGeometry(0.65, 2.5, 6);
+    const enemyMat = createEchoMaterial({ specialTint: 4.0 });
+    const eyeGeo = new THREE.SphereGeometry(0.11, 8, 8);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff1133 });
+
+    for (let i = 0; i < Math.min(enemyCount, candidateCells.length); i++) {
+      const c = candidateCells[i];
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(enemyGeo, enemyMat);
+      body.position.y = 1.35;
+      group.add(body);
+
+      // 不気味に微かに光る赤い目
+      const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+      eyeL.position.set(-0.2, 2.1, -0.35);
+      const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
+      eyeR.position.set(0.2, 2.1, -0.35);
+      group.add(eyeL, eyeR);
+
+      group.position.set(c.gx * CELL_SIZE, 0, c.gy * CELL_SIZE);
+      levelGroup.add(group);
+
+      enemies.push({
+        x: c.gx * CELL_SIZE,
+        z: c.gy * CELL_SIZE,
+        gx: c.gx,
+        gy: c.gy,
+        nextGx: c.gx,
+        nextGy: c.gy,
+        state: 'PATROL', // PATROL, INVESTIGATE, CHASE
+        investigateGx: c.gx,
+        investigateGy: c.gy,
+        alertTimer: 0,
+        patrolTimer: 0,
+        speed: 2.3 + stage * 0.18,
+        mesh: group
+      });
+    }
+
+    document.getElementById('hud-stage').textContent = `STAGE ${stage} - 反響の迷宮 (${mazeSize}x${mazeSize})`;
+    showLog(`STAGE ${stage} 開始：まずは音波を放ち周囲を確認しよう`);
+
+    // 開始直後に小さな微弱音波を自動発生させて現在地を見せる
+    setTimeout(() => {
+      if (gameState === 'PLAYING') {
+        emitPulse(new THREE.Vector3(player.x, 1.3, player.z), WAVE_TYPES[2], false);
+      }
+    }, 200);
+  }
+
+  // ==========================================
+  // 6. 音波発射 & 反響レイキャスト & 敵への通知
+  // ==========================================
+  const raycaster = new THREE.Raycaster();
+
+  function emitPulse(origin, waveType, alertEnemies = true, isDecoy = false) {
+    const t = pulseUniforms.uTime.value;
+    const idx = activePulseIndex;
+    activePulseIndex = (activePulseIndex + 1) % MAX_PULSES;
+
+    pulseUniforms.uPulseOrigin.value[idx].copy(origin);
+    pulseUniforms.uPulseParams.value[idx].set(t, waveType.speed, waveType.radius, waveType.duration);
+    pulseUniforms.uPulseColor.value[idx].copy(waveType.color);
+
+    if (!isDecoy) {
+      sound.playPulse(waveType);
+      player.pulsesFired++;
+
+      // 周囲12方向にレイを飛ばし、壁からの遅延反響音を生成
+      const numRays = 12;
+      const forward = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+      const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+
+      for (let i = 0; i < numRays; i++) {
+        const angle = (i / numRays) * Math.PI * 2;
+        const dir = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
+        raycaster.set(origin, dir);
+        raycaster.far = waveType.radius;
+
+        const hits = raycaster.intersectObjects(raycastTargets, false);
+        if (hits.length > 0) {
+          const hit = hits[0];
+          const dist = hit.distance;
+          const isAbsorb = hit.object.userData.cellType === CELL_ABSORB;
+          const delay = dist / waveType.speed;
+          const pan = dir.dot(right); // -1(左) ～ +1(右)
+
+          // 間引いて適度なエコーにする（45度ごとの主要方向や近い壁）
+          if (i % 2 === 0 || dist < 8) {
+            sound.playEcho(delay, pan, dist, waveType.radius, waveType.freq, isAbsorb);
+          }
+        }
+      }
+    }
+
+    // ギミック（隠し扉 & 可動壁）の判定
+    const ogx = Math.round(origin.x / CELL_SIZE);
+    const ogy = Math.round(origin.z / CELL_SIZE);
+
+    // 特殊音波(3)が隠し扉に届いたか
+    if (waveType.id === 3) {
+      for (const door of specialDoors) {
+        if (!door.opened) {
+          const d = origin.distanceTo(door.mesh.position);
+          if (d <= waveType.radius) {
+            door.opened = true;
+            grid[door.gy][door.gx] = CELL_EMPTY;
+            // レイキャスト対象から外す
+            const rIdx = raycastTargets.indexOf(door.mesh);
+            if (rIdx !== -1) raycastTargets.splice(rIdx, 1);
+            sound.playDoorOpen();
+            showLog('特殊音波が共鳴し、隠し扉が開いた！');
+          }
+        }
+      }
+    }
+
+    // 可動壁に音波が届いたら一時的に下がる
+    for (const mw of movingWalls) {
+      const d = origin.distanceTo(mw.mesh.position);
+      if (d <= waveType.radius) {
+        if (!mw.isDown) {
+          mw.isDown = true;
+          grid[mw.gy][mw.gx] = CELL_EMPTY;
+          const rIdx = raycastTargets.indexOf(mw.mesh);
+          if (rIdx !== -1) raycastTargets.splice(rIdx, 1);
+          sound.playDoorOpen();
+          showLog('音波に反応して壁が下がった（10秒間通行可能）');
+        }
+        mw.timer = 10.0;
+      }
+    }
+
+    // 敵へ音の位置を知らせる
+    if (alertEnemies) {
+      let heardCount = 0;
+      const alertRange = isDecoy ? waveType.alertRadius * 1.4 : waveType.alertRadius;
+      for (const enemy of enemies) {
+        const d = Math.hypot(enemy.x - origin.x, enemy.z - origin.z);
+        if (d <= alertRange) {
+          enemy.state = isDecoy ? 'INVESTIGATE' : (d < 14 ? 'CHASE' : 'INVESTIGATE');
+          enemy.investigateGx = Math.max(1, Math.min(mazeSize - 2, ogx));
+          enemy.investigateGy = Math.max(1, Math.min(mazeSize - 2, ogy));
+          enemy.alertTimer = isDecoy ? 10.0 : 8.5;
+          heardCount++;
+        }
+      }
+      if (heardCount > 0 && !isDecoy) {
+        player.timesDetected++;
+      }
+    }
+  }
+
+  // おとり石を投げる
+  function throwDecoy() {
+    if (player.decoyCooldown > 0) return;
+    player.decoyCooldown = 7.0;
+
+    const dir = new THREE.Vector3(
+      -Math.sin(player.yaw) * Math.cos(player.pitch),
+      Math.sin(player.pitch) + 0.25,
+      -Math.cos(player.yaw) * Math.cos(player.pitch)
+    ).normalize();
+
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffe066 })
+    );
+    mesh.position.set(player.x, player.y - 0.2, player.z);
+    levelGroup.add(mesh);
+
+    decoys.push({
+      pos: mesh.position,
+      vel: dir.multiplyScalar(13.0),
+      mesh,
+      landed: false,
+      timer: 0,
+      pulsesLeft: 2
+    });
+    showLog('おとり石を投げた！');
+  }
+
+  // ==========================================
+  // 7. 衝突判定 & 敵AI (BFS経路探索)
+  // ==========================================
+  function isCellSolid(gx, gy) {
+    if (gx < 0 || gx >= mazeSize || gy < 0 || gy >= mazeSize) return true;
+    return grid[gy][gx] !== CELL_EMPTY;
+  }
+
+  function resolvePlayerCollisions(nx, nz) {
+    const r = PLAYER_RADIUS;
+    const gx = Math.round(nx / CELL_SIZE);
+    const gy = Math.round(nz / CELL_SIZE);
+
+    let rx = nx, rz = nz;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cx = gx + dx, cy = gy + dy;
+        if (isCellSolid(cx, cy)) {
+          const minX = cx * CELL_SIZE - CELL_SIZE / 2;
+          const maxX = cx * CELL_SIZE + CELL_SIZE / 2;
+          const minZ = cy * CELL_SIZE - CELL_SIZE / 2;
+          const maxZ = cy * CELL_SIZE + CELL_SIZE / 2;
+
+          const closestX = Math.max(minX, Math.min(rx, maxX));
+          const closestZ = Math.max(minZ, Math.min(rz, maxZ));
+          const distX = rx - closestX;
+          const distZ = rz - closestZ;
+          const distSq = distX * distX + distZ * distZ;
+
+          if (distSq < r * r) {
+            const dist = Math.sqrt(distSq) || 0.0001;
+            const overlap = r - dist;
+            rx += (distX / dist) * overlap;
+            rz += (distZ / dist) * overlap;
+          }
+        }
+      }
+    }
+    return { x: rx, z: rz };
+  }
+
+  // グリッド上で (sx, sy) から (tx, ty) への最初の一歩をBFSで求める
+  function getNextStepBFS(sx, sy, tx, ty) {
+    if (sx === tx && sy === ty) return { gx: sx, gy: sy };
+    const visited = Array.from({ length: mazeSize }, () => Array(mazeSize).fill(false));
+    const parent = Array.from({ length: mazeSize }, () => Array(mazeSize).fill(null));
+    const q = [[sx, sy]];
+    visited[sy][sx] = true;
+
+    let found = false;
+    while (q.length > 0) {
+      const [cx, cy] = q.shift();
+      if (cx === tx && cy === ty) { found = true; break; }
+      const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx >= 0 && nx < mazeSize && ny >= 0 && ny < mazeSize && !visited[ny][nx] && !isCellSolid(nx, ny)) {
+          visited[ny][nx] = true;
+          parent[ny][nx] = [cx, cy];
+          q.push([nx, ny]);
+        }
+      }
+    }
+
+    if (!found) return { gx: sx, gy: sy };
+
+    let curX = tx, curY = ty;
+    while (parent[curY][curX]) {
+      const [px, py] = parent[curY][curX];
+      if (px === sx && py === sy) return { gx: curX, gy: curY };
+      curX = px;
+      curY = py;
+    }
+    return { gx: sx, gy: sy };
+  }
+
+  // ==========================================
+  // 8. UI更新 & イベント制御
+  // ==========================================
+  function showLog(text) {
+    const el = document.getElementById('log-message');
+    el.textContent = text;
+    el.style.opacity = '1';
+    clearTimeout(logTimeout);
+    logTimeout = setTimeout(() => { el.style.opacity = '0'; }, 2800);
+  }
+
+  function selectWave(index) {
+    player.selectedWave = index;
+    for (let i = 0; i < 4; i++) {
+      document.getElementById(`slot-${i}`).classList.toggle('active', i === index);
+    }
+  }
+
+  function formatTime(ms) {
+    const sec = Math.floor(ms / 1000);
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}分${s.toString().padStart(2, '0')}秒`;
+  }
+
+  function requestLock() {
+    renderer.domElement.requestPointerLock();
+  }
+
+  document.addEventListener('pointerlockchange', () => {
+    isPointerLocked = document.pointerLockElement === renderer.domElement;
+    if (!isPointerLocked && gameState === 'PLAYING') {
+      gameState = 'PAUSED';
+      document.getElementById('pause-screen').classList.remove('hidden');
+      document.getElementById('crosshair').style.display = 'none';
+    }
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!isPointerLocked || gameState !== 'PLAYING') return;
+    const sens = 0.0022;
+    player.yaw -= e.movementX * sens;
+    player.pitch -= e.movementY * sens;
+    player.pitch = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, player.pitch));
+  });
+
+  window.addEventListener('keydown', (e) => {
+    keys[e.code] = true;
+    if (gameState !== 'PLAYING') return;
+
+    if (e.code === 'Digit1') selectWave(0);
+    if (e.code === 'Digit2') selectWave(1);
+    if (e.code === 'Digit3') selectWave(2);
+    if (e.code === 'Digit4') selectWave(3);
+    if (e.code === 'KeyF') throwDecoy();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      tryFireSelectedWave();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+  window.addEventListener('wheel', (e) => {
+    if (gameState !== 'PLAYING') return;
+    const dir = e.deltaY > 0 ? 1 : -1;
+    selectWave((player.selectedWave + dir + 4) % 4);
+  });
+
+  window.addEventListener('mousedown', (e) => {
+    if (gameState !== 'PLAYING') return;
+    if (!isPointerLocked) {
+      requestLock();
+      return;
+    }
+    if (e.button === 0) tryFireSelectedWave();
+    else if (e.button === 2) throwDecoy();
+  });
+
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  function tryFireSelectedWave() {
+    const idx = player.selectedWave;
+    if (player.cooldowns[idx] > 0) return;
+    const w = WAVE_TYPES[idx];
+    player.cooldowns[idx] = w.cooldown;
+    emitPulse(new THREE.Vector3(player.x, 1.35, player.z), w, true, false);
+  }
+
+  // ボタンハンドラ
+  document.getElementById('start-btn').addEventListener('click', () => {
+    sound.init();
+    stageNum = 1;
+    startGame();
+  });
+
+  document.getElementById('resume-btn').addEventListener('click', () => {
+    document.getElementById('pause-screen').classList.add('hidden');
+    document.getElementById('crosshair').style.display = 'block';
+    gameState = 'PLAYING';
+    requestLock();
+  });
+
+  document.getElementById('retry-btn').addEventListener('click', () => {
+    sound.init();
+    startGame();
+  });
+
+  document.getElementById('next-stage-btn').addEventListener('click', () => {
+    sound.init();
+    stageNum++;
+    startGame();
+  });
+
+  function startGame() {
+    document.getElementById('title-screen').classList.add('hidden');
+    document.getElementById('pause-screen').classList.add('hidden');
+    document.getElementById('gameover-screen').classList.add('hidden');
+    document.getElementById('clear-screen').classList.add('hidden');
+    document.getElementById('ui-layer').classList.remove('hidden');
+    document.getElementById('crosshair').style.display = 'block';
+
+    buildStage(stageNum);
+    gameState = 'PLAYING';
+    requestLock();
+  }
+
+  // ==========================================
+  // 9. メインゲームループ
+  // ==========================================
+  let lastTime = performance.now();
+  let stepFootTimer = 0;
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
+    pulseUniforms.uTime.value += dt;
+
+    if (gameState === 'PLAYING') {
+      updatePlaying(dt, now);
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  function updatePlaying(dt, now) {
+    // 1. クールダウン更新
+    for (let i = 0; i < 4; i++) {
+      if (player.cooldowns[i] > 0) {
+        player.cooldowns[i] = Math.max(0, player.cooldowns[i] - dt);
+        const pct = (player.cooldowns[i] / WAVE_TYPES[i].cooldown) * 100;
+        document.getElementById(`cd-${i}`).style.width = `${pct}%`;
+      } else {
+        document.getElementById(`cd-${i}`).style.width = '0%';
+      }
+    }
+    if (player.decoyCooldown > 0) {
+      player.decoyCooldown = Math.max(0, player.decoyCooldown - dt);
+      document.getElementById('cd-decoy').style.width = `${(player.decoyCooldown / 7.0) * 100}%`;
+    } else {
+      document.getElementById('cd-decoy').style.width = '0%';
+    }
+
+    // 2. プレイヤー移動
+    let moveForward = 0, moveRight = 0;
+    if (keys['KeyW'] || keys['ArrowUp']) moveForward += 1;
+    if (keys['KeyS'] || keys['ArrowDown']) moveForward -= 1;
+    if (keys['KeyD'] || keys['ArrowRight']) moveRight += 1;
+    if (keys['KeyA'] || keys['ArrowLeft']) moveRight -= 1;
+
+    const isSprinting = keys['ShiftLeft'] || keys['ShiftRight'];
+    const speed = isSprinting ? 5.6 : 3.5;
+
+    if (moveForward !== 0 || moveRight !== 0) {
+      const len = Math.hypot(moveForward, moveRight);
+      moveForward /= len;
+      moveRight /= len;
+
+      const sinY = Math.sin(player.yaw);
+      const cosY = Math.cos(player.yaw);
+
+      const dx = (-sinY * moveForward + cosY * moveRight) * speed * dt;
+      const dz = (-cosY * moveForward - sinY * moveRight) * speed * dt;
+
+      const resolved = resolvePlayerCollisions(player.x + dx, player.z + dz);
+      player.x = resolved.x;
+      player.z = resolved.z;
+
+      // 歩行揺れ
+      stepFootTimer += dt * (isSprinting ? 13 : 8);
+      player.y = 1.65 + Math.sin(stepFootTimer) * (isSprinting ? 0.08 : 0.04);
+
+      // ダッシュ中はわずかな足音で近くの敵に気づかれる
+      if (isSprinting && Math.sin(stepFootTimer) > 0.95) {
+        for (const enemy of enemies) {
+          if (Math.hypot(enemy.x - player.x, enemy.z - player.z) < 7.5) {
+            enemy.state = 'CHASE';
+            enemy.investigateGx = Math.round(player.x / CELL_SIZE);
+            enemy.investigateGy = Math.round(player.z / CELL_SIZE);
+            enemy.alertTimer = 4.0;
+          }
+        }
+      }
+    } else {
+      player.y += (1.65 - player.y) * 10 * dt;
+    }
+
+    camera.position.set(player.x, player.y, player.z);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y = player.yaw;
+    camera.rotation.x = player.pitch;
+
+    // 3. ギミックアニメーション（隠し扉 & 可動壁 & ゴール）
+    for (const door of specialDoors) {
+      if (door.opened && door.mesh.position.y > -WALL_HEIGHT) {
+        door.mesh.position.y -= dt * 3.5;
+      }
+    }
+    for (const mw of movingWalls) {
+      if (mw.isDown) {
+        mw.timer -= dt;
+        if (mw.mesh.position.y > -WALL_HEIGHT * 0.48) {
+          mw.mesh.position.y -= dt * 4.5;
+        }
+        if (mw.timer <= 0) {
+          // プレイヤーや敵がそのセルにいなければ閉じる
+          const pgx = Math.round(player.x / CELL_SIZE);
+          const pgy = Math.round(player.z / CELL_SIZE);
+          if (pgx !== mw.gx || pgy !== mw.gy) {
+            mw.isDown = false;
+            grid[mw.gy][mw.gx] = CELL_MOVING_WALL;
+            raycastTargets.push(mw.mesh);
+          }
+        }
+      } else if (mw.mesh.position.y < WALL_HEIGHT / 2) {
+        mw.mesh.position.y = Math.min(WALL_HEIGHT / 2, mw.mesh.position.y + dt * 4.0);
+      }
+    }
+
+    if (goalPos.mesh) {
+      goalPos.mesh.rotation.y += dt * 1.4;
+      goalPos.mesh.rotation.x += dt * 0.6;
+      const distGoal = Math.hypot(player.x - goalPos.world.x, player.z - goalPos.world.z);
+      if (distGoal < 1.35) {
+        triggerClear();
+        return;
+      }
+    }
+
+    // 4. デコイの物理と発音
+    for (let i = decoys.length - 1; i >= 0; i--) {
+      const dec = decoys[i];
+      if (!dec.landed) {
+        dec.vel.y -= 18.0 * dt;
+        const nextPos = dec.pos.clone().addScaledVector(dec.vel, dt);
+        const gx = Math.round(nextPos.x / CELL_SIZE);
+        const gy = Math.round(nextPos.z / CELL_SIZE);
+        if (isCellSolid(gx, gy)) {
+          dec.vel.x *= -0.4;
+          dec.vel.z *= -0.4;
+        } else {
+          dec.pos.x = nextPos.x;
+          dec.pos.z = nextPos.z;
+        }
+        dec.pos.y = nextPos.y;
+        if (dec.pos.y <= 0.2) {
+          dec.pos.y = 0.2;
+          dec.landed = true;
+          dec.timer = 0.25;
+          sound.playDecoyBounce();
+        }
+      } else {
+        dec.timer -= dt;
+        if (dec.timer <= 0) {
+          if (dec.pulsesLeft > 0) {
+            dec.pulsesLeft--;
+            dec.timer = 1.4;
+            const decoyWave = {
+              id: 0, radius: 18, speed: 18, duration: 2.5,
+              alertRadius: 42, color: new THREE.Color(1.0, 0.85, 0.2), freq: 740
+            };
+            emitPulse(dec.pos.clone(), decoyWave, true, true);
+            sound.playDecoyBounce();
+          } else {
+            levelGroup.remove(dec.mesh);
+            decoys.splice(i, 1);
+          }
+        }
+      }
+    }
+
+    // 5. 敵AI更新
+    let minEnemyDist = 999;
+    let highestState = 'PATROL';
+    const pgx = Math.round(player.x / CELL_SIZE);
+    const pgy = Math.round(player.z / CELL_SIZE);
+
+    for (const enemy of enemies) {
+      enemy.gx = Math.round(enemy.x / CELL_SIZE);
+      enemy.gy = Math.round(enemy.z / CELL_SIZE);
+
+      const distToPlayer = Math.hypot(enemy.x - player.x, enemy.z - player.z);
+      if (distToPlayer < minEnemyDist) minEnemyDist = distToPlayer;
+
+      // 捕獲判定
+      if (distToPlayer < 1.05) {
+        triggerGameOver();
+        return;
+      }
+
+      // プレイヤーが超至近距離(3.5m以内)にいると感知
+      if (distToPlayer < 3.5) {
+        enemy.state = 'CHASE';
+        enemy.investigateGx = pgx;
+        enemy.investigateGy = pgy;
+        enemy.alertTimer = 4.0;
+      }
+
+      if (enemy.state === 'CHASE') highestState = 'CHASE';
+      else if (enemy.state === 'INVESTIGATE' && highestState !== 'CHASE') highestState = 'INVESTIGATE';
+
+      // タイマー減衰
+      if (enemy.alertTimer > 0) {
+        enemy.alertTimer -= dt;
+        if (enemy.alertTimer <= 0) {
+          enemy.state = 'PATROL';
+        }
+      }
+
+      // ターゲット座標への移動
+      const targetWorldX = enemy.nextGx * CELL_SIZE;
+      const targetWorldZ = enemy.nextGy * CELL_SIZE;
+      const dx = targetWorldX - enemy.x;
+      const dz = targetWorldZ - enemy.z;
+      const distToNext = Math.hypot(dx, dz);
+
+      const spd = enemy.state === 'CHASE' ? enemy.speed * 1.25 : (enemy.state === 'INVESTIGATE' ? enemy.speed * 1.05 : enemy.speed * 0.65);
+
+      if (distToNext < 0.15) {
+        // 次のセルを決定
+        if (enemy.state === 'CHASE' || enemy.state === 'INVESTIGATE') {
+          const step = getNextStepBFS(enemy.gx, enemy.gy, enemy.investigateGx, enemy.investigateGy);
+          if (step.gx === enemy.gx && step.gy === enemy.gy) {
+            // 音の発生源に到着したが誰もいない -> 徘徊に戻る
+            enemy.state = 'PATROL';
+          } else {
+            enemy.nextGx = step.gx;
+            enemy.nextGy = step.gy;
+          }
+        } else {
+          // ランダム徘徊
+          const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]].sort(() => Math.random() - 0.5);
+          for (const [ox, oy] of dirs) {
+            if (!isCellSolid(enemy.gx + ox, enemy.gy + oy)) {
+              enemy.nextGx = enemy.gx + ox;
+              enemy.nextGy = enemy.gy + oy;
+              break;
+            }
+          }
+        }
+      } else {
+        enemy.x += (dx / distToNext) * spd * dt;
+        enemy.z += (dz / distToNext) * spd * dt;
+        enemy.mesh.rotation.y = Math.atan2(-dx, -dz);
+      }
+
+      enemy.mesh.position.set(enemy.x, Math.sin(now * 0.006) * 0.08, enemy.z);
+    }
+
+    // 心音 & 危険演出
+    sound.updateHeartbeat(minEnemyDist, now / 1000);
+    const vignette = document.getElementById('danger-vignette');
+    if (minEnemyDist < 12) {
+      const intensity = 1.0 - minEnemyDist / 12.0;
+      vignette.style.opacity = intensity.toFixed(2);
+      vignette.style.background = `radial-gradient(circle, transparent 40%, rgba(255, 20, 40, ${0.45 * intensity}) 100%)`;
+    } else {
+      vignette.style.opacity = '0';
+    }
+
+    const threatEl = document.getElementById('hud-threat');
+    if (highestState === 'CHASE' || minEnemyDist < 10) {
+      threatEl.textContent = '危険！追跡されている';
+      threatEl.className = 'threat-status danger';
+    } else if (highestState === 'INVESTIGATE') {
+      threatEl.textContent = '警戒 (音の方へ移動中)';
+      threatEl.className = 'threat-status warn';
+    } else {
+      threatEl.textContent = '静寂 (安全)';
+      threatEl.className = 'threat-status';
+    }
+  }
+
+  function triggerGameOver() {
+    gameState = 'GAMEOVER';
+    document.exitPointerLock();
+    sound.playGameOver();
+    document.getElementById('crosshair').style.display = 'none';
+    document.getElementById('danger-vignette').style.opacity = '0';
+
+    const elapsed = performance.now() - player.startTime;
+    document.getElementById('gameover-stats').innerHTML =
+      `到達ステージ：STAGE ${stageNum}<br>` +
+      `生存時間：${formatTime(elapsed)}<br>` +
+      `発射した音波：${player.pulsesFired} 回`;
+    document.getElementById('gameover-screen').classList.remove('hidden');
+  }
+
+  function triggerClear() {
+    gameState = 'CLEAR';
+    document.exitPointerLock();
+    sound.playClear();
+    document.getElementById('crosshair').style.display = 'none';
+    document.getElementById('danger-vignette').style.opacity = '0';
+
+    const elapsed = performance.now() - player.startTime;
+    document.getElementById('clear-stats').innerHTML =
+      `クリアタイム：${formatTime(elapsed)}<br>` +
+      `発射した音波：${player.pulsesFired} 回<br>` +
+      `敵に音を感知された回数：${player.timesDetected} 回`;
+    document.getElementById('clear-screen').classList.remove('hidden');
+  }
+
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
