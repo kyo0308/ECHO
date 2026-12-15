@@ -323,7 +323,6 @@
   const CELL_WALL = 1;
   const CELL_ABSORB = 2;       // 音を吸収する壁
   const CELL_SECRET_DOOR = 3;  // 特殊音波(4)で開く扉
-  const CELL_MOVING_WALL = 4;  // 音波が当たると一時的に下がる壁
 
   const WAVE_TYPES = [
     {
@@ -580,7 +579,7 @@
     uniform vec3 uPulseColor[${MAX_PULSES}];
 
     uniform float uAbsorb;      // 1.0 = 吸音壁
-    uniform float uSpecialTint; // 1.0 = 隠し扉, 2.0 = 可動壁, 3.0 = ゴール, 4.0 = 敵
+    uniform float uSpecialTint; // 1.0 = 隠し扉, 3.0 = ゴール, 4.0 = 敵
     uniform vec3 uBaseColor;
     uniform float uBaseGlow;
 
@@ -645,9 +644,6 @@
                 } else if (uSpecialTint > 0.5 && uSpecialTint < 1.5) {
                   // 隠し扉は紫のグリッドで強調
                   col = mix(col, vec3(0.95, 0.25, 1.0), 0.75);
-                } else if (uSpecialTint > 1.5 && uSpecialTint < 2.5) {
-                  // 可動壁は黄色っぽいエッジ
-                  col = mix(col, vec3(1.0, 0.85, 0.2), 0.6);
                 }
 
                 accumLight += col * intensity * pattern;
@@ -723,7 +719,6 @@
   let wallMeshes = [];
   let raycastTargets = [];
   let specialDoors = [];   // { gx, gy, mesh, opened }
-  let movingWalls = [];    // { gx, gy, mesh, timer, isDown }
   let enemies = [];        // { x, z, gx, gy, targetGx, targetGy, state, alertTimer, mesh, eyeMesh, speed }
   let decoys = [];         // { pos, vel, mesh, timer, pulsesLeft }
   let goalPos = { gx: 1, gy: 1, world: new THREE.Vector3() };
@@ -787,12 +782,9 @@
           const horiz = g[y][x - 1] === CELL_EMPTY && g[y][x + 1] === CELL_EMPTY && g[y - 1][x] === CELL_WALL && g[y + 1][x] === CELL_WALL;
           const vert = g[y - 1][x] === CELL_EMPTY && g[y + 1][x] === CELL_EMPTY && g[y][x - 1] === CELL_WALL && g[y][x + 1] === CELL_WALL;
           if ((horiz || vert) && Math.random() < 0.14) {
-            // 一部は特殊扉(3)や可動壁(4)にする
-            const r = Math.random();
-            if (r < 0.28) {
+            // 一部は特殊扉(3)にする
+            if (Math.random() < 0.28) {
               g[y][x] = CELL_SECRET_DOOR;
-            } else if (r < 0.45) {
-              g[y][x] = CELL_MOVING_WALL;
             } else {
               g[y][x] = CELL_EMPTY;
             }
@@ -849,7 +841,6 @@
     wallMeshes = [];
     raycastTargets = [];
     specialDoors = [];
-    movingWalls = [];
     enemies = [];
     decoys = [];
 
@@ -871,7 +862,6 @@
     const matNormal = createEchoMaterial();
     const matAbsorb = createEchoMaterial({ absorb: true });
     const matSecret = createEchoMaterial({ specialTint: 1.0, baseColor: new THREE.Color(0.25, 0.02, 0.35), baseGlow: 0.12 });
-    const matMoving = createEchoMaterial({ specialTint: 2.0, baseColor: new THREE.Color(0.25, 0.18, 0.02), baseGlow: 0.08 });
 
     // 床と天井
     const totalSize = mazeSize * CELL_SIZE;
@@ -896,7 +886,6 @@
         let mat = matNormal;
         if (cell === CELL_ABSORB) mat = matAbsorb;
         else if (cell === CELL_SECRET_DOOR) mat = matSecret;
-        else if (cell === CELL_MOVING_WALL) mat = matMoving;
 
         const mesh = new THREE.Mesh(wallGeo, mat);
         mesh.position.set(x * CELL_SIZE, WALL_HEIGHT / 2, y * CELL_SIZE);
@@ -907,8 +896,6 @@
 
         if (cell === CELL_SECRET_DOOR) {
           specialDoors.push({ gx: x, gy: y, mesh, opened: false });
-        } else if (cell === CELL_MOVING_WALL) {
-          movingWalls.push({ gx: x, gy: y, mesh, timer: 0, isDown: false });
         }
       }
     }
@@ -1050,7 +1037,7 @@
       }
     }
 
-    // ギミック（隠し扉 & 可動壁）の判定
+    // ギミック（隠し扉）の判定
     const ogx = Math.round(origin.x / CELL_SIZE);
     const ogy = Math.round(origin.z / CELL_SIZE);
 
@@ -1069,22 +1056,6 @@
             showLog('特殊音波が共鳴し、隠し扉が開いた！');
           }
         }
-      }
-    }
-
-    // 可動壁に音波が届いたら一時的に下がる
-    for (const mw of movingWalls) {
-      const d = origin.distanceTo(mw.mesh.position);
-      if (d <= waveType.radius) {
-        if (!mw.isDown) {
-          mw.isDown = true;
-          grid[mw.gy][mw.gx] = CELL_EMPTY;
-          const rIdx = raycastTargets.indexOf(mw.mesh);
-          if (rIdx !== -1) raycastTargets.splice(rIdx, 1);
-          sound.playDoorOpen();
-          showLog('音波に反応して壁が下がった（10秒間通行可能）');
-        }
-        mw.timer = 10.0;
       }
     }
 
@@ -1450,33 +1421,12 @@
     camera.rotation.y = player.yaw;
     camera.rotation.x = player.pitch;
 
-    // 3. ギミックアニメーション（隠し扉 & 可動壁 & ゴール）
+    // 3. ギミックアニメーション（隠し扉 & ゴール）
     for (const door of specialDoors) {
       if (door.opened && door.mesh.position.y > -WALL_HEIGHT) {
         door.mesh.position.y -= dt * 3.5;
       }
     }
-    for (const mw of movingWalls) {
-      if (mw.isDown) {
-        mw.timer -= dt;
-        if (mw.mesh.position.y > -WALL_HEIGHT * 0.48) {
-          mw.mesh.position.y -= dt * 4.5;
-        }
-        if (mw.timer <= 0) {
-          // プレイヤーや敵がそのセルにいなければ閉じる
-          const pgx = Math.round(player.x / CELL_SIZE);
-          const pgy = Math.round(player.z / CELL_SIZE);
-          if (pgx !== mw.gx || pgy !== mw.gy) {
-            mw.isDown = false;
-            grid[mw.gy][mw.gx] = CELL_MOVING_WALL;
-            raycastTargets.push(mw.mesh);
-          }
-        }
-      } else if (mw.mesh.position.y < WALL_HEIGHT / 2) {
-        mw.mesh.position.y = Math.min(WALL_HEIGHT / 2, mw.mesh.position.y + dt * 4.0);
-      }
-    }
-
     if (goalPos.mesh) {
       goalPos.mesh.rotation.y += dt * 1.4;
       goalPos.mesh.rotation.x += dt * 0.6;
