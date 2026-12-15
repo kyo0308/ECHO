@@ -256,11 +256,59 @@
   <button class="primary-btn" id="next-stage-btn">次の迷宮へ</button>
 </div>
 
-<!-- Three.js r128 -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<!-- Three.js r128（複数CDNから順に読み込み、全滅したらエラー表示） -->
 <script>
 (() => {
   'use strict';
+
+  const THREE_SOURCES = [
+    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+    'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',
+    'https://unpkg.com/three@0.128.0/build/three.min.js'
+  ];
+  let gameStarted = false;
+
+  function showLoadError() {
+    const btn = document.getElementById('start-btn');
+    if (btn) {
+      btn.textContent = '再読み込みする';
+      btn.addEventListener('click', () => location.reload());
+    }
+    const msg = document.createElement('div');
+    msg.id = 'load-error';
+    msg.style.cssText = 'margin-top:14px;font-size:13px;color:#ff8899;max-width:520px;line-height:1.6;';
+    msg.textContent = '3Dライブラリ（Three.js）を読み込めませんでした。通信環境を確認して、再読み込みしてください。';
+    if (btn && btn.parentNode) btn.parentNode.insertBefore(msg, btn.nextSibling);
+  }
+
+  function loadThree(index) {
+    if (window.THREE) { initGame(); return; }
+    if (index >= THREE_SOURCES.length) { showLoadError(); return; }
+    let settled = false;
+    const script = document.createElement('script');
+    const timer = setTimeout(() => {
+      if (!settled) { settled = true; loadThree(index + 1); }
+    }, 8000);
+    script.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (window.THREE) initGame();
+      else loadThree(index + 1);
+    };
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      loadThree(index + 1);
+    };
+    script.src = THREE_SOURCES[index];
+    document.head.appendChild(script);
+  }
+
+  function initGame() {
+    if (gameStarted) return;
+    gameStarted = true;
 
   // ==========================================
   // 1. 定数 & 音波パラメータ
@@ -579,7 +627,7 @@
                 float decayRate = 3.2 / max(0.5, dur);
                 float afterGlow = exp(-after * decayRate) * 0.85;
                 // 距離減衰
-                float distFade = smoothstep(maxR, maxR * 0.45, d);
+                float distFade = 1.0 - smoothstep(maxR * 0.45, maxR, d);
 
                 float intensity = (ring + afterGlow) * distFade;
 
@@ -648,9 +696,19 @@
 
   const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  // 全面カスタムシェーダーなので解像度が性能に直結する。初期上限は1.5に抑え、
+  // フレーム時間を見て動的に下げる（低スペック機でも遊べるように）
+  const MAX_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 1.5);
+  let currentPixelRatio = MAX_PIXEL_RATIO;
+  renderer.setPixelRatio(currentPixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   document.body.appendChild(renderer.domElement);
+
+  function applyPixelRatio(ratio) {
+    currentPixelRatio = ratio;
+    renderer.setPixelRatio(currentPixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -683,6 +741,15 @@
     timesDetected: 0,
     startTime: 0
   };
+
+  const ui = {
+    cooldownBars: [0, 1, 2, 3].map(i => document.getElementById(`cd-${i}`)),
+    decoyBar: document.getElementById('cd-decoy'),
+    vignette: document.getElementById('danger-vignette'),
+    threat: document.getElementById('hud-threat')
+  };
+  let lastThreatText = '';
+  let lastVignetteOpacity = '';
 
   let activePulseIndex = 0;
   let gameState = 'TITLE'; // TITLE, PLAYING, PAUSED, GAMEOVER, CLEAR
@@ -879,16 +946,20 @@
         }
       }
     }
-    candidateCells.sort(() => Math.random() - 0.5);
-
     const enemyCount = Math.min(5, 1 + stage); // Stage 1: 2体, Stage 2: 3体...
+    // 経路距離だけでなく直線距離も離れた場所を優先する（開始直後に壁越しで
+    // 敵が近く、心音や危険表示が出てしまうのを防ぐ）。足りなければ従来候補を使う
+    const farCells = candidateCells.filter(c =>
+      Math.hypot((c.gx - 1) * CELL_SIZE, (c.gy - 1) * CELL_SIZE) >= 14);
+    const spawnCells = farCells.length >= enemyCount ? farCells : candidateCells;
+    spawnCells.sort(() => Math.random() - 0.5);
     const enemyGeo = new THREE.ConeGeometry(0.65, 2.5, 6);
     const enemyMat = createEchoMaterial({ specialTint: 4.0 });
     const eyeGeo = new THREE.SphereGeometry(0.11, 8, 8);
     const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff1133 });
 
-    for (let i = 0; i < Math.min(enemyCount, candidateCells.length); i++) {
-      const c = candidateCells[i];
+    for (let i = 0; i < Math.min(enemyCount, spawnCells.length); i++) {
+      const c = spawnCells[i];
       const group = new THREE.Group();
       const body = new THREE.Mesh(enemyGeo, enemyMat);
       body.position.y = 1.35;
@@ -916,7 +987,7 @@
         investigateGy: c.gy,
         alertTimer: 0,
         patrolTimer: 0,
-        speed: 2.3 + stage * 0.18,
+        speed: Math.min(3.6, 2.3 + stage * 0.18), // 上限あり（追跡時でもダッシュより遅い）
         mesh: group
       });
     }
@@ -927,7 +998,7 @@
     // 開始直後に小さな微弱音波を自動発生させて現在地を見せる
     setTimeout(() => {
       if (gameState === 'PLAYING') {
-        emitPulse(new THREE.Vector3(player.x, 1.3, player.z), WAVE_TYPES[2], false);
+        emitPulse(new THREE.Vector3(player.x, 1.3, player.z), WAVE_TYPES[2], false, false, false);
       }
     }, 200);
   }
@@ -937,7 +1008,7 @@
   // ==========================================
   const raycaster = new THREE.Raycaster();
 
-  function emitPulse(origin, waveType, alertEnemies = true, isDecoy = false) {
+  function emitPulse(origin, waveType, alertEnemies = true, isDecoy = false, countPulse = true) {
     const t = pulseUniforms.uTime.value;
     const idx = activePulseIndex;
     activePulseIndex = (activePulseIndex + 1) % MAX_PULSES;
@@ -948,7 +1019,7 @@
 
     if (!isDecoy) {
       sound.playPulse(waveType);
-      player.pulsesFired++;
+      if (countPulse) player.pulsesFired++;
 
       // 周囲12方向にレイを飛ばし、壁からの遅延反響音を生成
       const numRays = 12;
@@ -1272,11 +1343,28 @@
   // ==========================================
   let lastTime = performance.now();
   let stepFootTimer = 0;
+  let frameTimeEma = 1 / 60;
+  let qualityTimer = 0;
 
   function animate(now) {
     requestAnimationFrame(animate);
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    const rawDt = (now - lastTime) / 1000;
+    const dt = Math.min(0.05, rawDt);
     lastTime = now;
+
+    // 動的解像度: 重ければ描画解像度を下げ、余裕があれば戻す
+    if (gameState === 'PLAYING' && rawDt > 0 && rawDt < 0.5) {
+      frameTimeEma = frameTimeEma * 0.95 + rawDt * 0.05;
+      qualityTimer += rawDt;
+      if (qualityTimer >= 2.0) {
+        qualityTimer = 0;
+        if (frameTimeEma > 0.024 && currentPixelRatio > 1.0) {
+          applyPixelRatio(Math.max(1.0, currentPixelRatio - 0.25));
+        } else if (frameTimeEma < 0.012 && currentPixelRatio < MAX_PIXEL_RATIO) {
+          applyPixelRatio(Math.min(MAX_PIXEL_RATIO, currentPixelRatio + 0.25));
+        }
+      }
+    }
 
     pulseUniforms.uTime.value += dt;
 
@@ -1293,16 +1381,16 @@
       if (player.cooldowns[i] > 0) {
         player.cooldowns[i] = Math.max(0, player.cooldowns[i] - dt);
         const pct = (player.cooldowns[i] / WAVE_TYPES[i].cooldown) * 100;
-        document.getElementById(`cd-${i}`).style.width = `${pct}%`;
-      } else {
-        document.getElementById(`cd-${i}`).style.width = '0%';
+        ui.cooldownBars[i].style.width = `${pct}%`;
+      } else if (ui.cooldownBars[i].style.width !== '0%') {
+        ui.cooldownBars[i].style.width = '0%';
       }
     }
     if (player.decoyCooldown > 0) {
       player.decoyCooldown = Math.max(0, player.decoyCooldown - dt);
-      document.getElementById('cd-decoy').style.width = `${(player.decoyCooldown / 7.0) * 100}%`;
-    } else {
-      document.getElementById('cd-decoy').style.width = '0%';
+      ui.decoyBar.style.width = `${(player.decoyCooldown / 7.0) * 100}%`;
+    } else if (ui.decoyBar.style.width !== '0%') {
+      ui.decoyBar.style.width = '0%';
     }
 
     // 2. プレイヤー移動
@@ -1513,25 +1601,38 @@
 
     // 心音 & 危険演出
     sound.updateHeartbeat(minEnemyDist, now / 1000);
-    const vignette = document.getElementById('danger-vignette');
+    let vignetteOpacity = '0';
     if (minEnemyDist < 12) {
       const intensity = 1.0 - minEnemyDist / 12.0;
-      vignette.style.opacity = intensity.toFixed(2);
-      vignette.style.background = `radial-gradient(circle, transparent 40%, rgba(255, 20, 40, ${0.45 * intensity}) 100%)`;
-    } else {
-      vignette.style.opacity = '0';
+      vignetteOpacity = intensity.toFixed(2);
+      if (vignetteOpacity !== lastVignetteOpacity) {
+        ui.vignette.style.background = `radial-gradient(circle, transparent 40%, rgba(255, 20, 40, ${0.45 * intensity}) 100%)`;
+      }
+    }
+    if (vignetteOpacity !== lastVignetteOpacity) {
+      ui.vignette.style.opacity = vignetteOpacity;
+      lastVignetteOpacity = vignetteOpacity;
     }
 
-    const threatEl = document.getElementById('hud-threat');
-    if (highestState === 'CHASE' || minEnemyDist < 10) {
-      threatEl.textContent = '危険！追跡されている';
-      threatEl.className = 'threat-status danger';
+    // 「追跡されている」は実際に追跡中のときだけ。近くにいるだけなら気配として表示
+    let threatText, threatClass;
+    if (highestState === 'CHASE') {
+      threatText = '危険！追跡されている';
+      threatClass = 'threat-status danger';
     } else if (highestState === 'INVESTIGATE') {
-      threatEl.textContent = '警戒 (音の方へ移動中)';
-      threatEl.className = 'threat-status warn';
+      threatText = '警戒 (音の方へ移動中)';
+      threatClass = 'threat-status warn';
+    } else if (minEnemyDist < 10) {
+      threatText = '近くに気配がする';
+      threatClass = 'threat-status warn';
     } else {
-      threatEl.textContent = '静寂 (安全)';
-      threatEl.className = 'threat-status';
+      threatText = '静寂 (安全)';
+      threatClass = 'threat-status';
+    }
+    if (threatText !== lastThreatText) {
+      ui.threat.textContent = threatText;
+      ui.threat.className = threatClass;
+      lastThreatText = threatText;
     }
   }
 
@@ -1566,6 +1667,9 @@
   }
 
   requestAnimationFrame(animate);
+  }
+
+  loadThree(0);
 })();
 </script>
 </body>
