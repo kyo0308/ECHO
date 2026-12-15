@@ -753,6 +753,7 @@
 
   let activePulseIndex = 0;
   let gameState = 'TITLE'; // TITLE, PLAYING, PAUSED, GAMEOVER, CLEAR
+  let pauseStartedAt = 0;
   let logTimeout = null;
 
   // 入力状態
@@ -930,6 +931,7 @@
     player.pulsesFired = 0;
     player.timesDetected = 0;
     player.startTime = performance.now();
+    pauseStartedAt = 0;
     player.cooldowns = [0, 0, 0, 0];
     player.decoyCooldown = 0;
 
@@ -1244,6 +1246,7 @@
     isPointerLocked = document.pointerLockElement === renderer.domElement;
     if (!isPointerLocked && gameState === 'PLAYING') {
       gameState = 'PAUSED';
+      pauseStartedAt = performance.now();
       document.getElementById('pause-screen').classList.remove('hidden');
       document.getElementById('crosshair').style.display = 'none';
     }
@@ -1308,6 +1311,10 @@
   });
 
   document.getElementById('resume-btn').addEventListener('click', () => {
+    if (pauseStartedAt) {
+      player.startTime += performance.now() - pauseStartedAt;
+      pauseStartedAt = 0;
+    }
     document.getElementById('pause-screen').classList.add('hidden');
     document.getElementById('crosshair').style.display = 'block';
     gameState = 'PLAYING';
@@ -1316,6 +1323,7 @@
 
   document.getElementById('retry-btn').addEventListener('click', () => {
     sound.init();
+    stageNum = 1; // やり直しはステージ1から
     startGame();
   });
 
